@@ -1,0 +1,67 @@
+x-backend: &backend
+ build: ./backend
+ image: kongsibill-backend:dev
+ volumes:
+   - ./backend:/app
+ environment:
+  APP_NAME: KongsiBill
+  APP_ENV: local
+  APP_DEBUG: "true"
+  APP_URL: http://localhost:5173
+  LOG_CHANNEL: stderr
+  LOG_STDERR_FORMATTER: 'Monolog\Formatter\JsonFormatter'
+  DB_CONNECTION: pgsql
+  DB_HOST: db
+  DB_PORT: "5432"
+  DB_DATABASE: kongsibill
+  DB_USERNAME: kongsi
+  DB_PASSWORD: ${DB_PASSWORD}
+  SESSION_DRIVER: redis
+  CACHE_STORE: redis
+  QUEUE_CONNECTION: redis
+  REDIS_CLIENT: phpredis
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  PHP_CLI_SERVER_WORKERS: "4"
+  BANK_WEBHOOK_SECRET: ${BANK_WEBHOOK_SECRET}
+  ALLOW_DEMO_LOGIN: "true"
+  AZURE_CLIENT_ID: ${AZURE_CLIENT_ID:-}
+  AZURE_CLIENT_SECRET: ${AZURE_CLIENT_SECRET:-}
+  AZURE_TENANT_ID: ${AZURE_TENANT_ID:-common}
+  AZURE_REDIRECT_URI: http://localhost:5173/auth/callback
+services:
+ db:
+   image: postgres:16-alpine
+   environment:
+    POSTGRES_DB: kongsibill
+    POSTGRES_USER: kongsi
+    POSTGRES_PASSWORD: ${DB_PASSWORD}
+   volumes:
+    - pgdata:/var/lib/postgresql/data
+   healthcheck:
+     test: ["CMD-SHELL", "pg_isready -U kongsi -d kongsibill"]
+     interval: 3s
+     timeout: 3s
+     retries: 20
+ redis:
+   image: redis:7-alpine
+ backend:
+   <<: *backend
+   command:
+     - sh
+     - -c
+     - php artisan migrate --force && php artisan serve --no-reload --host=0.0.0.0 --port=8000
+   ports:
+     - "8000:8000"
+   depends_on:
+     db:
+       condition: service_healthy
+     redis:
+       condition: service_started
+ worker:
+   <<: *backend
+   command: php artisan queue:work redis --tries=3 --sleep=1
+   depends_on:
+     - backend
+volumes:
+  pgdata:
