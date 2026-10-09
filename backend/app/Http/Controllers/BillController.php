@@ -50,14 +50,14 @@ class BillController extends Controller
         $cents = (int) round($data['total'] * 100);
         $base = intdiv($cents, $count);
         $extra = $cents % $count;
- 
+
         $bill = DB::transaction(function () use ($request, $data, $base, $extra) {
-           $bill = Bill::create([
-               'user_id' => $request->user()->id,
-               'title' => $data['title'],
-               'total' => $data['total'],
+            $bill = Bill::create([
+                'user_id' => $request->user()->id,
+                'title' => $data['title'],
+                'total' => $data['total'],
             ]);
-            
+
             foreach ($data['names'] as $i => $name) {
                 $bill->participants()->create([
                     'name' => $name,
@@ -66,19 +66,19 @@ class BillController extends Controller
                 ]);
             }
 
-        return $bill;
+            return $bill;
+        });
 
-         });
-         
         Cache::forget('dashboard:' . $request->user()->id);
         Log::info('bill.created', ['bill_id' => $bill->id, 'people' => $count]);
- 
+
         return response()->json(['id' => $bill->id], 201);
-    }  
+    }
 
     public function dashboard(Request $request)
     {
         $uid = $request->user()->id;
+
         // Cached in Redis for 60 seconds; ReconciliationService clears it on every payment
         return Cache::remember("dashboard:{$uid}", 60, function () use ($uid) {
             $row = Participant::query()
@@ -94,7 +94,7 @@ class BillController extends Controller
 
             $total = (float) $row->total;
             $collected = (float) $row->collected;
- 
+
             return [
                 'total' => round($total, 2),
                 'collected' => round($collected, 2),
@@ -111,9 +111,9 @@ class BillController extends Controller
                                     ReconciliationService $svc)
     {
         abort_unless($participant->bill->user_id === $request->user()->id, 403);
- 
+
         [$body, $code] = $svc->reconcile($participant->reference, (float) $participant->amount);
- 
+
         return response()->json($body, $code);
     }
 }

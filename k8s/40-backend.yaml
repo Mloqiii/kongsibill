@@ -1,0 +1,53 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  namespace: kongsibill
+  labels: { app: backend, part-of: kongsibill }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: backend }
+  template:
+    metadata:
+      labels: { app: backend, part-of: kongsibill }
+    spec:
+      enableServiceLinks: false
+      initContainers:
+        - name: wait-for-postgres
+          image: busybox:1.36
+          command: ["sh", "-c", "until nc -z postgres 5432; do echo waiting; sleep 2; done"]
+      containers:
+        - name: backend
+          image: kongsibill-backend:v1
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - php artisan migrate --force && php artisan serve --no-reload --host=0.0.0.0 --port=8000
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef: { name: kongsibill-config }
+            - secretRef: { name: kongsibill-secrets }
+          readinessProbe:
+            httpGet: { path: /up, port: 8000 }
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /up, port: 8000 }
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  namespace: kongsibill
+spec:
+  selector: { app: backend }
+  ports:
+    - port: 8000
+      targetPort: 8000
