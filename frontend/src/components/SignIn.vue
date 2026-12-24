@@ -1,71 +1,44 @@
 <script setup>
+import { DEMO } from '../api'
+import RoundTable from './RoundTable.vue'
+
 defineProps({ demo: Boolean })
-const sample = [
-  { name: 'Aina', amount: 'RM 21.50', paid: true },
-  { name: 'Haziq', amount: 'RM 21.50', paid: true },
-  { name: 'Mei Ling', amount: 'RM 21.50', paid: false },
-  { name: 'Ravi', amount: 'RM 21.50', paid: false },
-]
+defineEmits(['demo'])
+const person = (id, name, paid) => ({ id, name, amount: '21.50', status: paid ? 'PAID' : 'PENDING' })
+const bill = { total: '86.00', participants: [person(1, 'Aina', true), person(2, 'Haziq', true), person(3, 'Mei Ling', false), person(4, 'Ravi', false)] }
 </script>
 
 <template>
-  <section class="signin">
-    <div class="pitch">
+  <main class="signin">
+    <div>
       <p class="brand">KongsiBill</p>
       <h1>You paid the bill. See who still owes you.</h1>
-      <p class="lead">Split it in seconds, give each person their own payment reference, and watch payments tick off as they arrive.</p>
-      <div class="actions">
+      <p class="lead">Split it equally or by what everyone ordered. Send one link to the group, then watch each plate turn green as people pay.</p>
+      <div v-if="DEMO" class="actions">
+        <button class="btn light" @click="$emit('demo')">Open the demo</button>
+        <p>No account needed. The people are made up, and anything you add stays in this browser.</p>
+      </div>
+      <div v-else class="actions">
         <a class="btn light" href="/auth/redirect">Sign in with Microsoft</a>
         <a v-if="demo" class="demo" href="/auth/demo">Try the demo account</a>
       </div>
     </div>
-    <figure class="receipt">
-      <figcaption><strong>Mamak supper</strong><span>RM 86.00</span></figcaption>
-      <ul>
-        <li v-for="p in sample" :key="p.name">
-          <span>{{ p.name }}</span><span>{{ p.amount }}</span>
-          <b :class="{ paid: p.paid }">{{ p.paid ? 'Paid' : 'Owes' }}</b>
-        </li>
-      </ul>
-      <p>Example bill</p>
-    </figure>
-  </section>
+    <figure><RoundTable :bill="bill" /><figcaption>An example bill for four</figcaption></figure>
+  </main>
 </template>
 
 <style scoped>
-.signin {
-  min-height: 100vh;
-  display: grid;
-  grid-template-columns: 1.2fr 1fr;
-  align-items: center;
-  gap: 56px;
-  padding: 40px max(20px, calc((100vw - 1040px) / 2));
-  background: var(--pine);
-  color: #fff;
-}
-.brand { font: 700 1.25rem var(--display); color: var(--mint); margin-bottom: 28px; }
-h1 { font-size: clamp(2.2rem, 5vw, 3.6rem); letter-spacing: -0.02em; }
-.lead { margin: 20px 0 32px; max-width: 46ch; font-size: 1.1rem; color: #d5e8e1; }
-.actions { display: flex; flex-wrap: wrap; gap: 20px; align-items: center; }
-.light { background: #fff; border-color: #fff; color: var(--pine-dark); }
-.light:hover { background: var(--mist); }
+.signin { min-height: 100vh; display: grid; grid-template-columns: 1.15fr 1fr; align-items: center; gap: 56px; padding: 40px max(20px, calc((100vw - 1100px) / 2)); background: var(--top); color: #fff; }
+.brand { font: 700 1.35rem var(--display); color: #7fd1ae; margin-bottom: 28px; }
+h1 { font-size: clamp(2.3rem, 5vw, 3.8rem); letter-spacing: -0.02em; }
+.lead { margin: 20px 0 32px; max-width: 46ch; font-size: 1.15rem; color: #d5e8e1; }
+.actions { display: flex; flex-wrap: wrap; gap: 14px 20px; align-items: center; }
+.actions p { color: #d5e8e1; max-width: 44ch; }
+.light { background: #fff; border-color: #fff; color: #08332e; font-size: 1.05rem; }
+.light:hover { background: #dcefe7; }
 .demo { color: #fff; font-weight: 600; text-underline-offset: 3px; }
-.receipt {
-  margin: 0;
-  padding: 24px 24px 34px;
-  background: var(--paper);
-  color: var(--ink);
-  /* torn receipt edge */
-  -webkit-mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) 50% / 16px 100%;
-  mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) 50% / 16px 100%;
-}
-figcaption { display: flex; justify-content: space-between; font: 700 1.2rem var(--display); }
-ul { list-style: none; margin: 14px 0; padding: 0; }
-li { display: grid; grid-template-columns: 1fr auto 48px; gap: 14px; padding: 11px 0; border-top: 1px dashed var(--line); }
-li b { text-align: right; color: var(--owe); }
-li b.paid { color: var(--paid); }
-figure p { color: var(--muted); font-size: 0.85rem; }
-@media (max-width: 760px) {
-  .signin { grid-template-columns: 1fr; gap: 36px; }
-}
+figure { margin: 0; }
+figure svg { max-width: 420px; }
+figcaption { text-align: center; margin-top: 10px; color: #d5e8e1; }
+@media (max-width: 760px) { .signin { grid-template-columns: 1fr; gap: 36px; } }
 </style>

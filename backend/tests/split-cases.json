@@ -1,0 +1,13 @@
+{
+  "equal": [
+    { "sen": 1000, "people": 3, "shares": [334, 333, 333] },
+    { "sen": 8600, "people": 4, "shares": [2150, 2150, 2150, 2150] },
+    { "sen": 1, "people": 2, "shares": [1, 0] }
+  ],
+  "byItem": [
+    { "items": [{ "price": 1000, "people": [0] }, { "price": 2000, "people": [1] }], "extras": 480, "people": 2, "shares": [1160, 2320] },
+    { "items": [{ "price": 1000, "people": [0, 1, 2] }], "extras": 100, "people": 3, "shares": [368, 366, 366] },
+    { "items": [{ "price": 1250, "people": [0, 2] }, { "price": 333, "people": [1, 2] }], "extras": 0, "people": 3, "shares": [625, 167, 791] },
+    { "items": [{ "price": 700, "people": [2, 0] }], "extras": 1, "people": 3, "shares": [351, 0, 350] }
+  ]
+}

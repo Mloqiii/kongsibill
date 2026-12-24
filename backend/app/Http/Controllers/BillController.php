@@ -4,65 +4,86 @@ namespace App\Http\Controllers;
 
 use App\Models\Bill;
 use App\Models\Participant;
+use App\Services\BillSplitter;
 use App\Services\ReconciliationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class BillController extends Controller
 {
+    private const MAX_SEN = 10_000_000; // RM 100,000
+
     public function index(Request $request)
     {
-        $bills = Bill::with('participants')
+        return Bill::with('participants')
             ->where('user_id', $request->user()->id)
             ->latest('id')
-            ->get();
-
-        return $bills->map(fn (Bill $b) => [
-            'id' => $b->id,
-            'title' => $b->title,
-            'total' => $b->total,
-            'participants' => $b->participants->map(fn (Participant $p) => [
-                'id' => $p->id,
-                'name' => $p->name,
-                'amount' => $p->amount,
-                'reference' => $p->reference,
-                'status' => $p->status,
-                'paid_at' => optional($p->paid_at)->toDateTimeString(),
-            ])->values(),
-        ])->values();
+            ->get()
+            ->map(fn (Bill $b) => ['id' => $b->id, 'share_token' => $b->share_token, ...$b->summary()]);
     }
 
     public function store(Request $request)
     {
         $data = $request->validate([
             'title' => ['required', 'string', 'max:100'],
-            'total' => ['required', 'numeric', 'min:0.01', 'max:100000'],
-            'names' => ['required', 'array', 'min:2', 'max:20'],
-            'names.*' => ['required', 'string', 'max:50'],
+            'due_on' => ['nullable', 'date_format:Y-m-d'],
+            'names' => ['required', 'array', 'list', 'min:2', 'max:20'],
+            'names.*' => ['required', 'string', 'max:50', 'distinct:ignore_case'],
+            'payer' => ['nullable', 'integer', 'min:0'], // position in names
+            'total' => ['nullable', 'required_without:items', 'numeric', 'min:0.01', 'max:100000'],
+            'items' => ['nullable', 'array', 'list', 'min:1', 'max:50'],
+            'items.*.name' => ['required', 'string', 'max:60'],
+            'items.*.price' => ['required', 'numeric', 'min:0.01', 'max:100000'],
+            'items.*.people' => ['required', 'array', 'list', 'min:1', 'max:20'],
+            'items.*.people.*' => ['integer', 'min:0'],
+            'extras' => ['nullable', 'numeric', 'min:0', 'max:100000'],
         ]);
 
-        // Work in whole sen (cents) to avoid rounding errors. RM 10.00 / 3 people:
-        // 1000 sen -> 333 each, and the leftover 1 sen goes to the first person.
-        $count = count($data['names']);
-        $cents = (int) round($data['total'] * 100);
-        $base = intdiv($cents, $count);
-        $extra = $cents % $count;
+        $names = $data['names'];
+        $count = count($names);
+        $payer = $data['payer'] ?? null;
+        $this->check($payer === null || $payer < $count, 'payer', 'Choose who paid from the people sharing.');
 
-        $bill = DB::transaction(function () use ($request, $data, $base, $extra) {
+        $items = $data['items'] ?? null;
+        $extras = $items ? $this->sen($data['extras'] ?? 0) : 0;
+        if ($items) {
+            foreach ($items as &$item) {
+                $item['people'] = array_values(array_unique(array_map('intval', $item['people'])));
+                $this->check(max($item['people']) < $count, 'items', 'An item is shared with someone who is not on the bill.');
+            }
+            unset($item);
+            $shares = BillSplitter::byItem(
+                array_map(fn ($i) => ['price' => $this->sen($i['price']), 'people' => $i['people']], $items),
+                $extras, $count);
+        } else {
+            $shares = BillSplitter::equal($this->sen($data['total']), $count);
+        }
+        $total = array_sum($shares);
+        $this->check($total <= self::MAX_SEN, 'total', 'The total cannot be more than RM 100,000.');
+        $this->check(min($shares) > 0, 'names', 'Everyone needs a share of at least RM 0.01.');
+
+        $bill = DB::transaction(function () use ($request, $data, $names, $payer, $items, $extras, $shares, $total) {
             $bill = Bill::create([
                 'user_id' => $request->user()->id,
                 'title' => $data['title'],
-                'total' => $data['total'],
+                'total' => $total / 100,
+                'due_on' => $data['due_on'] ?? null,
+                'items' => $items,
+                'extras' => $extras / 100,
+                'share_token' => Str::random(40),
             ]);
 
-            foreach ($data['names'] as $i => $name) {
+            foreach ($names as $i => $name) {
                 $bill->participants()->create([
                     'name' => $name,
-                    'amount' => ($base + ($i < $extra ? 1 : 0)) / 100,
+                    'amount' => $shares[$i] / 100,
                     'reference' => 'KB-' . strtoupper(Str::random(8)),
+                    // Whoever paid the shop owes nothing
+                    ...($i === $payer ? ['status' => 'PAID', 'method' => 'PAYER', 'paid_at' => now()] : []),
                 ]);
             }
 
@@ -75,6 +96,17 @@ class BillController extends Controller
         return response()->json(['id' => $bill->id], 201);
     }
 
+    public function destroy(Request $request, Bill $bill)
+    {
+        abort_unless($bill->user_id === $request->user()->id, 403);
+
+        $bill->delete(); // the database removes its participants too
+        Cache::forget('dashboard:' . $request->user()->id);
+        Log::info('bill.deleted', ['bill_id' => $bill->id]);
+
+        return response()->noContent();
+    }
+
     public function dashboard(Request $request)
     {
         $uid = $request->user()->id;
@@ -84,6 +116,9 @@ class BillController extends Controller
             $row = Participant::query()
                 ->join('bills', 'bills.id', '=', 'participants.bill_id')
                 ->where('bills.user_id', $uid)
+                // The payer's own share was never money to collect
+                ->where(fn ($q) => $q->whereNull('participants.method')
+                    ->orWhere('participants.method', '!=', 'PAYER'))
                 ->selectRaw('COALESCE(SUM(participants.amount), 0) AS total')
                 ->selectRaw("COALESCE(SUM(CASE WHEN participants.status = 'PAID' "
                     . "THEN participants.amount ELSE 0 END), 0) AS collected")
@@ -101,7 +136,6 @@ class BillController extends Controller
                 'outstanding' => round($total - $collected, 2),
                 'people' => (int) $row->people,
                 'paid_count' => (int) $row->paid_count,
-                'generated_at' => now()->toTimeString(),
             ];
         });
     }
@@ -115,5 +149,27 @@ class BillController extends Controller
         [$body, $code] = $svc->reconcile($participant->reference, (float) $participant->amount);
 
         return response()->json($body, $code);
+    }
+
+    // POST records cash, DELETE undoes it
+    public function cash(Request $request, Participant $participant, ReconciliationService $svc)
+    {
+        abort_unless($participant->bill->user_id === $request->user()->id, 403);
+
+        [$body, $code] = $svc->setCash($participant->id, $request->isMethod('post'));
+
+        return response()->json($body, $code);
+    }
+
+    private function sen(mixed $ringgit): int
+    {
+        return (int) round($ringgit * 100);
+    }
+
+    private function check(bool $ok, string $field, string $message): void
+    {
+        if (! $ok) {
+            throw ValidationException::withMessages([$field => $message]);
+        }
     }
 }
