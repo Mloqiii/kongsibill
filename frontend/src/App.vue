@@ -1,278 +1,177 @@
 <script setup>
-import { ref, reactive, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { api } from './api'
+import { money } from './money'
+import SignIn from './components/SignIn.vue'
+import NewBill from './components/NewBill.vue'
+import BillCard from './components/BillCard.vue'
+
 const ready = ref(false)
 const features = ref({ demo_login: false })
 const user = ref(null)
 const bills = ref([])
 const dash = ref(null)
+const loaded = ref(false)
+const offline = ref(false)
 const error = ref('')
-const form = reactive({ title: '', total: '', names: '' })
+const toast = ref('')
+const busy = ref(null)
+const filter = ref('All')
+const search = ref('')
 let timer = null
-const money = (v) => 'RM ' + Number(v).toFixed(2)
+let toastTimer = null
+
+const isSettled = (b) => b.participants.every((p) => p.status === 'PAID')
+const shown = computed(() =>
+  bills.value.filter((b) =>
+    (filter.value === 'All' || (filter.value === 'Settled') === isSettled(b)) &&
+    (b.title + ' ' + b.participants.map((p) => p.name).join(' ')).toLowerCase().includes(search.value.trim().toLowerCase())))
+const percent = computed(() => (dash.value?.total ? Math.round((dash.value.collected / dash.value.total) * 100) : 0))
+
+function notify(message) {
+  toast.value = message
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => (toast.value = ''), 3500)
+}
+
+const pending = (list) => new Set(list.flatMap((b) => b.participants).filter((p) => p.status === 'PENDING').map((p) => p.id))
+
 async function load() {
   try {
-    bills.value = await api('/api/bills')
-    dash.value = await api('/api/dashboard')
+    const [list, totals] = await Promise.all([api('/api/bills'), api('/api/dashboard')])
+    // announce payments that arrived since the last check
+    const waiting = pending(bills.value)
+    const arrived = list.flatMap((b) => b.participants).filter((p) => p.status === 'PAID' && waiting.has(p.id))
+    if (arrived.length === 1) notify(`${arrived[0].name} paid ${money(arrived[0].amount)}`)
+    else if (arrived.length > 1) notify(`${arrived.length} payments received`)
+    bills.value = list
+    dash.value = totals
+    loaded.value = true
+    offline.value = false
   } catch (e) {
     if (e.status === 401) user.value = null
+    else offline.value = true
   }
 }
-async function createBill() {
+
+async function created(title) {
+  filter.value = 'All'
+  search.value = ''
+  await load()
+  notify(`"${title}" split`)
+}
+
+async function pay(id) {
   error.value = ''
-  const names = form.names.split(',').map((n) => n.trim()).filter(Boolean)
-  try {
-    await api('/api/bills', {
-      method: 'POST',
-      body: { title: form.title, total: Number(form.total), names },
-    })
-    form.title = ''
-    form.total = ''
-    form.names = ''
-    await load()
-  } catch (e) {
-    error.value = e.data?.errors ? Object.values(e.data.errors).flat().join(' ') : e.message
-  }
-}
-async function simulate(id) {
+  busy.value = id
   try {
     await api(`/api/participants/${id}/simulate-payment`, { method: 'POST' })
     await load()
   } catch (e) {
-    error.value = e.message
+    error.value = `The payment did not go through: ${e.message}`
+  } finally {
+    busy.value = null
   }
 }
+
+async function copy(text, message) {
+  try {
+    await navigator.clipboard.writeText(text)
+    notify(message)
+  } catch {
+    window.prompt('Copy this text', text)
+  }
+}
+
 async function logout() {
   await api('/auth/logout', { method: 'POST' })
   user.value = null
   bills.value = []
   dash.value = null
+  loaded.value = false
 }
+
 onMounted(async () => {
-  try { features.value = await api('/api/features') } catch (e) { /* ignore */ }
-  try { user.value = await api('/api/me'); await load() } catch (e) { /* not logged in */ }
+  try { features.value = await api('/api/features') } catch { /* sign-in still works */ }
+  try {
+    user.value = await api('/api/me')
+    await load()
+  } catch { /* not signed in */ }
   ready.value = true
-  // Poll every 5 seconds so a payment made elsewhere (the "bank") appears by itself
-  timer = setInterval(() => { if (user.value) load() }, 5000)
+  // check every 5 seconds so a payment made at the "bank" appears by itself
+  timer = setInterval(() => user.value && load(), 5000)
 })
 onUnmounted(() => clearInterval(timer))
 </script>
+
 <template>
-  <main v-if="ready">
-    <header>
-      <h1>KongsiBill</h1>
-      <div v-if="user">{{ user.name }} <button class="ghost" @click="logout">Log out</button></div>
-    </header>
-    <section v-if="!user" class="card center">
-      <p>Split a bill, get a payment reference for everyone, see who has paid.</p>
-      <a class="btn" href="/auth/redirect">Sign in with Microsoft</a>
-      <p v-if="features.demo_login">
-        <a href="/auth/demo">Demo login (local learning only)</a>
-      </p>
-    </section>
-    <template v-else>
-      <section v-if="dash" class="stats">
-        <div class="card"><small>Total</small><b>{{ money(dash.total) }}</b></div>
-        <div class="card"><small>Collected</small><b class="ok">{{ money(dash.collected) }}</b></div>
-        <div class="card"><small>Outstanding</small>
-          <b class="warn">{{ money(dash.outstanding) }}</b>
+  <p v-if="!ready" class="loading">Loading KongsiBill…</p>
+  <SignIn v-else-if="!user" :demo="features.demo_login" />
+  <template v-else>
+    <div class="top">
+      <nav class="wrap">
+        <span class="brand">KongsiBill</span>
+        <span>{{ user.name }} <button class="logout" @click="logout">Log out</button></span>
+      </nav>
+      <header v-if="dash" class="wrap summary">
+        <p>Still to collect</p>
+        <h1>{{ money(dash.outstanding) }}</h1>
+        <div class="meter" role="progressbar" aria-label="Share of money collected" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="percent">
+          <span :style="{ width: percent + '%' }" />
         </div>
-        <div class="card"><small>People paid</small>
-          <b>{{ dash.paid_count }} / {{ dash.people }}</b>
+        <p>{{ money(dash.collected) }} collected of {{ money(dash.total) }}. {{ dash.paid_count }} of {{ dash.people }} shares paid.</p>
+      </header>
+    </div>
+
+    <main class="wrap">
+      <aside><NewBill @created="created" /></aside>
+      <section aria-label="Your bills">
+        <p v-if="offline" class="panel error" role="alert">Can't reach the server. Trying again every 5 seconds.</p>
+        <p v-if="error" class="panel error" role="alert">{{ error }}</p>
+        <div v-if="bills.length" class="tools">
+          <div class="tabs">
+            <button v-for="f in ['All', 'Unpaid', 'Settled']" :key="f" :aria-pressed="filter === f" @click="filter = f">{{ f }}</button>
+          </div>
+          <input v-model="search" type="search" aria-label="Search bills or names" placeholder="Search bills or names" />
         </div>
-        <p class="hint">Dashboard generated at {{ dash.generated_at }} (cached in Redis for 60 s)</p>
+        <BillCard v-for="b in shown" :key="b.id" :bill="b" :busy="busy" @pay="pay" @copy="copy" />
+        <div v-if="loaded && !bills.length" class="panel empty">
+          <h2>No bills yet</h2>
+          <p>Add a bill and the people sharing it. Each person gets a reference you can send them.</p>
+        </div>
+        <p v-else-if="bills.length && !shown.length" class="panel empty">No bills match. Clear the search or choose All.</p>
+        <p class="note">Demo project: the bank is simulated and no real money moves.</p>
       </section>
-      <section class="card">
-        <h2>New bill</h2>
-        <input v-model="form.title" placeholder="What is it for? e.g. Mamak dinner" />
-        <input v-model="form.total" type="number" step="0.01" min="0" placeholder="Total (RM)" />
-        <input v-model="form.names" placeholder="Names, separated by commas (include yourself)" />
-        <button class="btn" @click="createBill">Split it</button>
-        <p v-if="error" class="err">{{ error }}</p>
-      </section>
-      <section v-for="b in bills" :key="b.id" class="card">
-        <h2>{{ b.title }} <small>{{ money(b.total) }}</small></h2>
-        <table>
-          <tr>
-            <th>Name</th>
-            <th>Share</th>
-            <th>Payment reference</th>
-            <th>Status</th>
-            <th></th>
-          </tr>
-          <tr v-for="p in b.participants" :key="p.id">
-            <td>{{ p.name }}</td>
-            <td>{{ money(p.amount) }}</td>
-            <td><code>{{ p.reference }}</code></td>
-            <td><span :class="['badge', p.status]">{{ p.status }}</span></td>
-            <td>
-              <button v-if="p.status === 'PENDING'" class="ghost" @click="simulate(p.id)">
-                Simulate bank payment
-              </button>
-            </td>
-          </tr>
-        </table>
-      </section>
-      <p v-if="!bills.length" class="hint">No bills yet. Create your first one above.</p>
-    </template>
-  </main>
+    </main>
+  </template>
+  <div class="toast" :class="{ show: toast }" role="status">{{ toast }}</div>
 </template>
-<style>
-body {
-  font-family: system-ui, sans-serif;
-  background: #f4f6fa;
-  margin: 0;
-  color: #1a2233;
-}
 
-main {
-  max-width: 820px;
-  margin: 0 auto;
-  padding: 24px 16px 60px;
-}
-
-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-h1 {
-  color: #1d6fe0;
-  margin: 0 0 12px;
-}
-
-h2 {
-  margin: 0 0 10px;
-  font-size: 1.05rem;
-}
-
-h2 small {
-  color: #6b7280;
-  font-weight: normal;
-  margin-left: 8px;
-}
-
-.card {
-  background: #fff;
-  border-radius: 10px;
-  padding: 14px 16px;
-  margin-bottom: 12px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, .08);
-}
-
-.center {
-  text-align: center;
-  padding: 30px;
-}
-
-.stats {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 10px;
-}
-
-.stats .card {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-}
-
-.stats small {
-  color: #6b7280;
-}
-
-.stats b {
-  font-size: 1.2rem;
-  margin-top: 4px;
-}
-
-.stats .hint {
-  grid-column: 1 / -1;
-  margin: 0 0 10px;
-}
-
-.ok {
-  color: #1f9d55;
-}
-
-.warn {
-  color: #d98a00;
-}
-
-input {
-  display: block;
-  width: 100%;
-  box-sizing: border-box;
-  padding: 9px;
-  margin-bottom: 8px;
-  border: 1px solid #cfd5df;
-  border-radius: 6px;
-  font-size: 1rem;
-}
-
-.btn {
-  background: #1d6fe0;
-  color: #fff;
-  border: 0;
-  padding: 10px 16px;
-  border-radius: 6px;
-  cursor: pointer;
-  text-decoration: none;
-  display: inline-block;
-  font-size: 1rem;
-}
-
-.ghost {
-  background: transparent;
-  border: 1px solid #cfd5df;
-  border-radius: 6px;
-  padding: 5px 9px;
-  cursor: pointer;
-}
-
-table {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-th,
-td {
-  text-align: left;
-  padding: 6px 4px;
-  border-bottom: 1px solid #eef0f4;
-  font-size: .92rem;
-}
-
-code {
-  background: #eef1f6;
-  padding: 2px 5px;
-  border-radius: 4px;
-}
-
-.badge {
-  padding: 2px 8px;
-  border-radius: 10px;
-  font-size: .78rem;
-  font-weight: 600;
-}
-
-.PENDING {
-  background: #fff1d6;
-  color: #9a6200;
-}
-
-.PAID {
-  background: #dcf5e5;
-  color: #17703f;
-}
-
-.hint {
-  color: #6b7280;
-  font-size: .85rem;
-}
-
-.err {
-  color: #c0392b;
+<style scoped>
+.loading { text-align: center; padding: 80px 20px; }
+.wrap { max-width: 1040px; margin: 0 auto; padding-left: 20px; padding-right: 20px; }
+.top { background: var(--pine); color: #fff; }
+nav { display: flex; justify-content: space-between; align-items: center; padding-top: 16px; }
+.brand { font: 700 1.25rem var(--display); color: var(--mint); }
+.logout { margin-left: 12px; border: 1px solid #ffffff66; border-radius: 6px; background: none; color: #fff; padding: 4px 10px; }
+.summary { padding-top: 28px; padding-bottom: 32px; color: #d5e8e1; }
+.summary h1 { font-size: clamp(2.6rem, 8vw, 4.2rem); letter-spacing: -0.02em; color: #fff; }
+.meter { height: 12px; margin: 14px 0 10px; border-radius: 3px; background: #ffffff2b; overflow: hidden; }
+.meter span { display: block; height: 100%; background: var(--mint); transition: width 0.5s; }
+main { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 24px; align-items: start; padding-top: 24px; padding-bottom: 80px; }
+aside { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow-y: auto; }
+section { display: grid; gap: 16px; }
+.tools { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; }
+.tabs { display: flex; gap: 4px; }
+.tabs button { border: 1px solid var(--line); border-radius: 8px; background: #fff; padding: 7px 14px; font-weight: 600; }
+.tabs button[aria-pressed='true'] { background: var(--ink); border-color: var(--ink); color: #fff; }
+input[type='search'] { border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; }
+.empty { text-align: center; padding: 40px 20px; color: var(--muted); }
+.note { color: var(--muted); font-size: 0.85rem; text-align: center; }
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 16px); width: max-content; max-width: calc(100vw - 32px); padding: 11px 18px; border-radius: 8px; background: var(--ink); color: #fff; font-weight: 500; opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s; }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+@media (max-width: 780px) {
+  main { grid-template-columns: minmax(0, 1fr); }
+  aside { position: static; max-height: none; }
 }
 </style>
