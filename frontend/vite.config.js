@@ -8,7 +8,8 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': 'http://127.0.0.1:8000',
-      '/auth': 'http://127.0.0.1:8000',
+      // Keep the browser's host so Laravel redirects back to :5173, not :8000 (404)
+      '/auth': { target: 'http://127.0.0.1:8000', changeOrigin: false },
     },
   },
 })
